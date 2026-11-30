@@ -53,10 +53,10 @@ Library.KeybindToggles = {}
 
 local APPEARANCES: { [string]: { [string]: Color3 } } = {
     Dark = {
-        BG = Color3.fromRGB(30, 30, 32),
-        Sidebar = Color3.fromRGB(41, 40, 45),
-        TopBar = Color3.fromRGB(37, 37, 40),
-        Section = Color3.fromRGB(42, 42, 45),
+        BG = Color3.fromRGB(20, 20, 24),
+        Sidebar = Color3.fromRGB(32, 32, 38),
+        TopBar = Color3.fromRGB(30, 30, 35),
+        Section = Color3.fromRGB(48, 48, 54),
         Element = Color3.fromRGB(52, 52, 56),
         ElementHover = Color3.fromRGB(64, 64, 69),
         ElementActive = Color3.fromRGB(94, 94, 100),
@@ -116,9 +116,9 @@ local TAB_ICONS = table.freeze({
 Library.Colors = C
 Library.Theme = C
 Library.Metrics = table.freeze({
-    Radius = 12,
-    RadiusMd = 9,
-    RadiusSm = 6,
+    Radius = 18,
+    RadiusMd = 12,
+    RadiusSm = 8,
     Row = Library.IsMobile and 44 or 36,
     Slider = Library.IsMobile and 60 or 50,
     Input = Library.IsMobile and 68 or 60,
@@ -247,6 +247,16 @@ local function constant(value: any): () -> any
     end
 end
 
+-- Tint is the macOS 27 "clear <-> tinted" slider: 0 = clearest glass, 1 = fully opaque.
+local Glass = { Tint = 0.4, Blur = true }
+Library.Glass = Glass
+
+local function glass(clear: number): () -> number
+    return function()
+        return clear * (1 - Glass.Tint)
+    end
+end
+
 local function Corner(parent: Instance, radius: number): UICorner
     return New("UICorner", { Parent = parent, CornerRadius = UDim.new(0, radius) })
 end
@@ -267,6 +277,28 @@ local function Stroke(parent: Instance, color: (Color3 | () -> Color3)?, thickne
     else
         stroke.Color = color or C.Border
     end
+    return stroke
+end
+
+-- Liquid Glass edge: a bright specular rim at the top that fades toward the bottom
+local function Rim(parent: Instance, strength: number?): UIStroke
+    local s = strength or 1
+    local stroke = New("UIStroke", {
+        Parent = parent,
+        Color = WHITE,
+        Thickness = 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    })
+    New("UIGradient", {
+        Parent = stroke,
+        Rotation = 90,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1 - 0.45 * s),
+            NumberSequenceKeypoint.new(0.4, 1 - 0.12 * s),
+            NumberSequenceKeypoint.new(0.8, 1 - 0.08 * s),
+            NumberSequenceKeypoint.new(1, 1 - 0.2 * s),
+        }),
+    })
     return stroke
 end
 
@@ -363,6 +395,101 @@ local function createScreen(name: string, order: number): ScreenGui
     })
     mount(gui)
     return gui
+end
+
+------------------------------------------------------------------------------------------------------------
+-- Acrylic blur
+------------------------------------------------------------------------------------------------------------
+
+-- A Glass part on the camera's near plane plus a near-only DepthOfField blurs the 3D world behind each
+-- pane. Needs a graphics level that renders DoF; below that panes stay translucent without blur.
+-- Only the 3D world is blurred, never other GUIs.
+local acrylicPanes: { [GuiObject]: BasePart } = {}
+local acrylicDof: DepthOfFieldEffect? = nil
+local acrylicHooked = false
+local NEAR_PLANE = 0.001
+
+local function isShown(object: GuiObject): boolean
+    local current: Instance? = object
+    while current do
+        if current:IsA("LayerCollector") then
+            return current.Enabled and current.Parent ~= nil
+        end
+        if current:IsA("GuiObject") and not current.Visible then
+            return false
+        end
+        current = current.Parent
+    end
+    return false
+end
+
+local function nearPoint(camera: Camera, x: number, y: number): Vector3
+    local ray = camera:ViewportPointToRay(x, y)
+    return ray.Origin + ray.Direction * NEAR_PLANE
+end
+
+-- RenderStepped; three rays per visible pane
+local function updateAcrylic()
+    local camera = workspace.CurrentCamera
+    local active = false
+    for frame, part in acrylicPanes do
+        local size = frame.AbsoluteSize
+        if Glass.Blur and Glass.Tint < 1 and camera and size.X > 4 and isShown(frame) then
+            active = true
+            local position = frame.AbsolutePosition
+            local inset = 2
+            local topLeft = nearPoint(camera, position.X + inset, position.Y + inset)
+            local topRight = nearPoint(camera, position.X + size.X - inset, position.Y + inset)
+            local bottomRight = nearPoint(camera, position.X + size.X - inset, position.Y + size.Y - inset)
+            local axes = camera.CFrame
+            part.CFrame = CFrame.fromMatrix((topLeft + bottomRight) / 2, axes.XVector, axes.YVector, axes.ZVector)
+            local mesh = part:FindFirstChildOfClass("SpecialMesh")
+            if mesh then
+                mesh.Scale = Vector3.new((topRight - topLeft).Magnitude, (bottomRight - topRight).Magnitude, 0)
+            end
+            part.Parent = camera
+        else
+            part.Parent = nil
+        end
+    end
+    if acrylicDof then
+        acrylicDof.Enabled = active
+    end
+end
+
+local function attachAcrylic(frame: GuiObject)
+    if not acrylicHooked then
+        acrylicHooked = true
+        acrylicDof = New("DepthOfFieldEffect", {
+            Name = "rubyazlAcrylic",
+            FarIntensity = 0,
+            FocusDistance = 51.6,
+            InFocusRadius = 50,
+            NearIntensity = 1,
+            Enabled = false,
+            Parent = game:GetService("Lighting"),
+        })
+        bind(RunService.RenderStepped, updateAcrylic)
+    end
+    local part = New("Part", {
+        Name = "rubyazlGlass",
+        Material = Enum.Material.Glass,
+        Color = BLACK,
+        Transparency = 0.98,
+        Size = Vector3.new(1, 1, 0),
+        Anchored = true,
+        CanCollide = false,
+        CanQuery = false,
+        CanTouch = false,
+        CastShadow = false,
+        Locked = true,
+    })
+    New("SpecialMesh", { Parent = part, MeshType = Enum.MeshType.Brick, Offset = Vector3.new(0, 0, -0.000001) })
+    acrylicPanes[frame] = part
+    frame.Destroying:Connect(function()
+        acrylicPanes[frame] = nil
+        part:Destroy()
+    end)
 end
 
 local function isPointer(input: InputObject): boolean
@@ -908,10 +1035,11 @@ local function openPopover(anchor: GuiObject, width: number, height: number, onC
         Text = "",
         ZIndex = 2,
     })
-    paint(panel, { BackgroundColor3 = token("TopBar") })
-    Corner(panel, M.RadiusMd)
-    Stroke(panel, token("BorderStrong"))
+    paint(panel, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.4) })
+    Corner(panel, 14)
+    Rim(panel)
     Shadow(panel, 22, 0.55)
+    attachAcrylic(panel)
     local uiScale = New("UIScale", { Parent = panel, Scale = scale * 0.96 })
 
     -- AbsolutePosition is inset-relative, so convert through the root's own AbsolutePosition
@@ -1090,10 +1218,13 @@ function Library:CreateNotification(config: NotificationConfig)
         Position = UDim2.new(1, NOTIFICATION_WIDTH + 40, 0, 52),
         Size = UDim2.fromOffset(NOTIFICATION_WIDTH, height),
     })
-    paint(card, { BackgroundColor3 = token("TopBar") })
-    Corner(card, 14)
-    Stroke(card, token("BorderStrong"))
+    paint(card, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.55) })
+    Corner(card, 20)
+    Rim(card)
     Shadow(card, 18, 0.65)
+    attachAcrylic(card)
+    local cardScale = New("UIScale", { Parent = card, Scale = 0.85 })
+    Tween(cardScale, { Scale = 1 }, 0.5, Enum.EasingStyle.Back)
 
     local tile = New("Frame", {
         Parent = card,
@@ -1102,7 +1233,7 @@ function Library:CreateNotification(config: NotificationConfig)
         BackgroundColor3 = style[2],
         ZIndex = 2,
     })
-    Corner(tile, 8)
+    Corner(tile, 10)
     createIcon(tile, style[3], 18, constant(WHITE), {
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.fromScale(0.5, 0.5),
@@ -1202,7 +1333,7 @@ local function createKeyButton(parent: Instance, offset: number, getKey: () -> a
         return if recording then C.Accent else C.TextDim
     end)
     paint(button, { BackgroundColor3 = token("Element") })
-    Corner(button, M.RadiusSm)
+    Round(button)
     Stroke(button, function()
         return if recording then C.Accent else C.BorderStrong
     end)
@@ -1251,12 +1382,15 @@ local function createKeyButton(parent: Instance, offset: number, getKey: () -> a
             end
             key = kind
         end
-        if key ~= Enum.KeyCode.Escape then
+        if key == Enum.KeyCode.Backspace or key == Enum.KeyCode.Delete then
+            setKey(nil)
+        elseif key ~= Enum.KeyCode.Escape then
             setKey(key)
         end
         stop()
     end)
 
+    Library:AttachTooltip(button, "Click, then press a key. Backspace clears, Esc cancels, right-click for mode.")
     api.Sync()
     return api
 end
@@ -1341,9 +1475,9 @@ function Library:CreateSection(category: any, name: string, column: string?, ico
         AutomaticSize = Enum.AutomaticSize.Y,
         LayoutOrder = 2,
     })
-    paint(box, { BackgroundColor3 = token("Section") })
+    paint(box, { BackgroundColor3 = token("Section"), BackgroundTransparency = glass(0.85) })
     Corner(box, M.RadiusMd)
-    Stroke(box, token("Border"))
+    Rim(box, 0.55)
     List(box)
 
     section.Frame = frame
@@ -1371,12 +1505,14 @@ function Library:Create(name: string, section: any, config: any): any
     return builder(section, config)
 end
 
+local SWITCH_KNOB = Vector2.new(24, 20)
+
 local function createSwitch(parent: Instance, isOn: () -> boolean): (number?) -> ()
     local track = New("Frame", {
         Parent = parent,
         AnchorPoint = Vector2.new(1, 0.5),
         Position = UDim2.new(1, -12, 0.5, 0),
-        Size = UDim2.fromOffset(38, 22),
+        Size = UDim2.fromOffset(42, 24),
     })
     Round(track)
     paint(track, {
@@ -1386,20 +1522,35 @@ local function createSwitch(parent: Instance, isOn: () -> boolean): (number?) ->
     })
     local knob = New("Frame", {
         Parent = track,
-        AnchorPoint = Vector2.new(0, 0.5),
-        Size = UDim2.fromOffset(18, 18),
+        Size = UDim2.fromOffset(SWITCH_KNOB.X, SWITCH_KNOB.Y),
         BackgroundColor3 = WHITE,
     })
     Round(knob)
     Stroke(knob, BLACK, 1, 0.88)
+    -- anchored to whichever side it rests on, so the stretch below grows toward the middle
     paint(knob, {
+        AnchorPoint = function()
+            return Vector2.new(if isOn() then 1 else 0, 0.5)
+        end,
         Position = function()
-            return if isOn() then UDim2.new(1, -20, 0.5, 0) else UDim2.new(0, 2, 0.5, 0)
+            return if isOn() then UDim2.new(1, -2, 0.5, 0) else UDim2.new(0, 2, 0.5, 0)
         end,
     })
+    local version = 0
     return function(duration: number?)
         refresh(track, duration)
         refresh(knob, duration)
+        if not duration or duration <= 0 then
+            return
+        end
+        version += 1
+        local mine = version
+        Tween(knob, { Size = UDim2.fromOffset(SWITCH_KNOB.X + 9, SWITCH_KNOB.Y) }, duration * 0.5)
+        task.delay(duration * 0.5, function()
+            if mine == version then
+                Tween(knob, { Size = UDim2.fromOffset(SWITCH_KNOB.X, SWITCH_KNOB.Y) }, duration * 1.4, Enum.EasingStyle.Back)
+            end
+        end)
     end
 end
 
@@ -1418,7 +1569,7 @@ local function buildToggle(section: any, config: any): any
     }
 
     local row = createRow(section, M.Row)
-    rowTitle(row, name, if keybind then 128 else 54)
+    rowTitle(row, name, if keybind then 132 else 58)
     local button = hitbox(row)
     local update = createSwitch(row, function()
         return toggle.Value
@@ -1453,7 +1604,7 @@ local function buildToggle(section: any, config: any): any
 
     if keybind then
         local keys: any
-        keys = createKeyButton(row, 58, function()
+        keys = createKeyButton(row, 62, function()
             return toggle.KeybindKey
         end, function(key)
             toggle.KeybindKey = key
@@ -1551,18 +1702,18 @@ local function buildSlider(section: any, config: any): any
     local track = New("Frame", {
         Parent = row,
         Position = UDim2.new(0, 21, 1, -17),
-        Size = UDim2.new(1, -42, 0, 4),
+        Size = UDim2.new(1, -42, 0, 5),
     })
     Round(track)
     paint(track, { BackgroundColor3 = token("SliderBg") })
     local fill = New("Frame", { Parent = track })
     Round(fill)
     paint(fill, { BackgroundColor3 = token("Accent") })
-    local knobSize = if Library.IsMobile then 22 else 17
+    local knobSize = if Library.IsMobile then Vector2.new(30, 20) else Vector2.new(24, 16)
     local knob = New("Frame", {
         Parent = track,
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Size = UDim2.fromOffset(knobSize, knobSize),
+        Size = UDim2.fromOffset(knobSize.X, knobSize.Y),
         BackgroundColor3 = WHITE,
         ZIndex = 2,
     })
@@ -1593,7 +1744,7 @@ local function buildSlider(section: any, config: any): any
         Parent = track,
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.new(1, knobSize, 0, if Library.IsMobile then 36 else 22),
+        Size = UDim2.new(1, knobSize.X, 0, if Library.IsMobile then 36 else 24),
         BackgroundTransparency = 1,
         Text = "",
         ZIndex = 3,
@@ -1611,8 +1762,11 @@ local function buildSlider(section: any, config: any): any
             end
         end
         page.ScrollingEnabled = false
+        -- the thumb swells while held, like the Liquid Glass slider
+        Tween(knob, { Size = UDim2.fromOffset(knobSize.X * 1.3, knobSize.Y * 1.25) }, 0.18, Enum.EasingStyle.Back)
         beginDrag(input, move, function()
             page.ScrollingEnabled = true
+            Tween(knob, { Size = UDim2.fromOffset(knobSize.X, knobSize.Y) }, 0.2)
         end)
         move(input.Position)
     end)
@@ -1657,7 +1811,7 @@ local function buildDropdown(section: any, config: any): any
         Size = UDim2.new(0.55, -14, 0, 24),
     })
     paint(popup, { BackgroundColor3 = token("Element") })
-    Corner(popup, M.RadiusSm)
+    Round(popup)
     Stroke(popup, token("BorderStrong"))
     local valueLabel = Text({
         Parent = popup,
@@ -1671,7 +1825,7 @@ local function buildDropdown(section: any, config: any): any
         Position = UDim2.new(1, -3, 0.5, 0),
         Size = UDim2.fromOffset(18, 18),
     })
-    Corner(chevrons, 5)
+    Round(chevrons)
     paint(chevrons, { BackgroundColor3 = token("Accent") })
     createIcon(chevrons, "chevrons-up-down", 13, constant(WHITE), {
         AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1808,14 +1962,17 @@ local function buildButton(section: any, config: any): any
         Size = UDim2.new(1, -20, 1, -12),
         Text = "",
     })
-    Corner(button, M.RadiusSm)
-    Stroke(button, token("BorderStrong"))
+    Round(button)
+    Rim(button, 0.7)
     paint(button, {
         BackgroundColor3 = function()
             if pressed then
                 return C.Accent
             end
             return if hovering then C.ElementHover else C.Element
+        end,
+        BackgroundTransparency = function()
+            return if pressed then 0 else 0.45 * (1 - Glass.Tint)
         end,
     })
 
@@ -1934,14 +2091,18 @@ local function buildKeybind(section: any, config: any): any
     end
 
     function keybind:GetValue(): { Key: string?, Mode: string }
-        return { Key = keybind.Key and keybind.Key.Name, Mode = keybind.Mode }
+        return { Key = if keybind.Key then keybind.Key.Name else "None", Mode = keybind.Mode }
     end
 
     function keybind:SetValue(data: any)
         if type(data) ~= "table" then
             return
         end
-        keybind.Key = parseKey(data.Key) or keybind.Key
+        if data.Key == "None" then
+            keybind.Key = nil
+        else
+            keybind.Key = parseKey(data.Key) or keybind.Key
+        end
         if data.Mode == "Toggle" or data.Mode == "Hold" then
             keybind.Mode = data.Mode
         end
@@ -2113,7 +2274,7 @@ local function buildColorPicker(section: any, config: any): any
         Size = UDim2.fromOffset(38, 22),
         BackgroundColor3 = default,
     })
-    Corner(well, M.RadiusSm)
+    Round(well)
     Stroke(well, token("BorderStrong"), 2)
 
     local syncPicker: (() -> ())? = nil
@@ -2300,9 +2461,10 @@ local function createWatermark(title: string): any
         BackgroundTransparency = 0.05,
         Active = true,
     })
-    paint(bar, { BackgroundColor3 = token("TopBar") })
-    Corner(bar, M.RadiusMd)
-    Stroke(bar, token("BorderStrong"))
+    paint(bar, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.6) })
+    Round(bar)
+    Rim(bar)
+    attachAcrylic(bar)
     local layout = List(bar, 9, Enum.FillDirection.Horizontal)
     layout.VerticalAlignment = Enum.VerticalAlignment.Center
     Pad(bar, 6, 0, 12, 0)
@@ -2398,7 +2560,7 @@ end
 local function createTrafficLights(parent: Instance, actions: { () -> () })
     local group = New("Frame", {
         Parent = parent,
-        Position = UDim2.fromOffset(12, 12),
+        Position = UDim2.fromOffset(14, 14),
         Size = UDim2.fromOffset(56, 14),
         BackgroundTransparency = 1,
         Active = true,
@@ -2457,6 +2619,24 @@ local function createColumn(parent: Instance, order: number): Frame
     return column
 end
 
+-- Places `indicator` over `target` in `container`'s offset space. `ratio` undoes any UIScale above both.
+local function cover(indicator: GuiObject, target: GuiObject, container: GuiObject, ratio: number, duration: number)
+    if ratio <= 0 then
+        return
+    end
+    local offset = (target.AbsolutePosition - container.AbsolutePosition) / ratio
+    local size = target.AbsoluteSize / ratio
+    local goal = { Position = UDim2.fromOffset(offset.X, offset.Y), Size = UDim2.fromOffset(size.X, size.Y) }
+    if duration > 0 then
+        Tween(indicator, goal, duration)
+    else
+        indicator.Position = goal.Position
+        indicator.Size = goal.Size
+    end
+end
+
+local SEGMENT_HEIGHT = 28
+
 function Library:CreateWindow(config: WindowConfig?): any
     local settings: WindowConfig = config or {}
     local title = settings.Title or "Ruby"
@@ -2471,14 +2651,42 @@ function Library:CreateWindow(config: WindowConfig?): any
         Position = UDim2.fromScale(0.5, 0.5),
         Size = UDim2.fromOffset(860, 560),
         BackgroundTransparency = 1,
+        Visible = false,
     })
     local rootScale = New("UIScale", { Parent = root, Scale = 1 })
-    Shadow(root, 36, 0.45)
+    local shadow = Shadow(root, 36, 1)
 
-    local surface = New("Frame", { Parent = root, Size = UDim2.fromScale(1, 1), Active = true })
-    paint(surface, { BackgroundColor3 = token("Sidebar") })
+    -- CanvasGroup so the rounded corners clip the sidebar and content fills, and the window fades as one
+    local surface = New("CanvasGroup", {
+        Parent = root,
+        Size = UDim2.fromScale(1, 1),
+        Active = true,
+        GroupTransparency = 1,
+    })
+    paint(surface, { BackgroundColor3 = token("Sidebar"), BackgroundTransparency = glass(0.92) })
     Corner(surface, M.Radius)
-    Stroke(surface, token("BorderStrong"))
+    attachAcrylic(surface)
+    local sheen = New("Frame", {
+        Parent = surface,
+        Size = UDim2.fromScale(1, 0.45),
+        BackgroundColor3 = WHITE,
+        ZIndex = 0,
+    })
+    New("UIGradient", { Parent = sheen, Rotation = 90, Transparency = NumberSequence.new(0.93, 1) })
+
+    local outline = New("Frame", { Parent = root, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 4 })
+    Corner(outline, M.Radius)
+    local outlineStroke = Stroke(outline, BLACK, 1, 1)
+    local rimFrame = New("Frame", {
+        Parent = root,
+        Position = UDim2.fromOffset(1, 1),
+        Size = UDim2.new(1, -2, 1, -2),
+        BackgroundTransparency = 1,
+        ZIndex = 4,
+    })
+    Corner(rimFrame, M.Radius - 1)
+    local rimStroke = Rim(rimFrame)
+    rimStroke.Transparency = 1
 
     local window: any = {
         Main = root,
@@ -2553,6 +2761,12 @@ function Library:CreateWindow(config: WindowConfig?): any
         TextSize = 12,
     }, token("TextDim"))
 
+    -- one selection capsule that slides between tabs instead of per-button highlights
+    local indicator = New("Frame", { Parent = sidebar, Visible = false, ZIndex = 0 })
+    Corner(indicator, 10)
+    paint(indicator, { BackgroundColor3 = token("Text"), BackgroundTransparency = constant(0.86) })
+    Rim(indicator, 0.45)
+
     local tabList = New("ScrollingFrame", {
         Parent = sidebar,
         Position = UDim2.fromOffset(0, 98),
@@ -2578,14 +2792,10 @@ function Library:CreateWindow(config: WindowConfig?): any
     -- content pane
     local pane = New("Frame", {
         Parent = surface,
-        Position = UDim2.fromOffset(M.SidebarWide, 1),
-        Size = UDim2.new(1, -M.SidebarWide - 1, 1, -2),
+        Position = UDim2.fromOffset(M.SidebarWide, 0),
+        Size = UDim2.new(1, -M.SidebarWide, 1, 0),
     })
-    paint(pane, { BackgroundColor3 = token("BG") })
-    Corner(pane, M.Radius - 1)
-    -- squares off the pane's left corners where it meets the sidebar
-    local paneEdge = New("Frame", { Parent = pane, Size = UDim2.new(0, M.Radius, 1, 0) })
-    paint(paneEdge, { BackgroundColor3 = token("BG") })
+    paint(pane, { BackgroundColor3 = token("BG"), BackgroundTransparency = glass(0.92) })
     local divider = New("Frame", { Parent = pane, Size = UDim2.new(0, 1, 1, 0) })
     paint(divider, { BackgroundColor3 = token("Border") })
 
@@ -2611,12 +2821,12 @@ function Library:CreateWindow(config: WindowConfig?): any
         Position = UDim2.new(1, -14, 0, 11),
         Size = UDim2.fromOffset(190, 28),
     })
-    paint(searchField, { BackgroundColor3 = token("Section") })
-    Corner(searchField, M.RadiusMd - 2)
+    paint(searchField, { BackgroundColor3 = token("Section"), BackgroundTransparency = glass(0.6) })
+    Round(searchField)
     local searchRing = Stroke(searchField, token("BorderStrong"))
     local lens = New("Frame", {
         Parent = searchField,
-        Position = UDim2.fromOffset(8, 8),
+        Position = UDim2.fromOffset(10, 8),
         Size = UDim2.fromOffset(9, 9),
         BackgroundTransparency = 1,
     })
@@ -2626,8 +2836,8 @@ function Library:CreateWindow(config: WindowConfig?): any
     local searchBox = Text({
         Class = "TextBox",
         Parent = searchField,
-        Position = UDim2.fromOffset(27, 0),
-        Size = UDim2.new(1, -33, 1, 0),
+        Position = UDim2.fromOffset(28, 0),
+        Size = UDim2.new(1, -36, 1, 0),
         Text = "",
         PlaceholderText = "Search",
         ClearTextOnFocus = false,
@@ -2647,10 +2857,11 @@ function Library:CreateWindow(config: WindowConfig?): any
     })
     paint(toolbarLine, { BackgroundColor3 = token("Border") })
 
-    local pageHost = New("Frame", {
+    -- CanvasGroup so page switches can fade
+    local pageHost = New("CanvasGroup", {
         Parent = pane,
         Position = UDim2.fromOffset(1, M.Toolbar + M.Segments + 1),
-        Size = UDim2.new(1, -2, 1, -(M.Toolbar + M.Segments + 8)),
+        Size = UDim2.new(1, -2, 1, -(M.Toolbar + M.Segments + 2)),
         BackgroundTransparency = 1,
     })
 
@@ -2658,16 +2869,44 @@ function Library:CreateWindow(config: WindowConfig?): any
         Parent = pane,
         AnchorPoint = Vector2.new(1, 0),
         Position = UDim2.new(1, -14, 0, 44),
-        Size = UDim2.fromOffset(250, 0),
+        Size = UDim2.fromOffset(280, 0),
         Visible = false,
         Active = true,
         ZIndex = 20,
     })
     paint(results, { BackgroundColor3 = token("TopBar") })
     Corner(results, M.RadiusMd)
-    Stroke(results, token("BorderStrong"))
+    Rim(results)
     List(results, 2)
     Pad(results, 5, 5, 5, 5)
+
+    -- selection indicators (sidebar capsule + segmented-control pill)
+    local function syncIndicators(duration: number)
+        local tab = window.CurrentTopTab
+        if not tab then
+            indicator.Visible = false
+            return
+        end
+        local button = tab.Button
+        cover(indicator, button, sidebar, button.AbsoluteSize.Y / button.Size.Y.Offset, if indicator.Visible then duration else 0)
+        indicator.Visible = true
+        local category = tab.LastSelectedCategory
+        if category then
+            cover(tab.Pill, category.Button, tab.Track, tab.Track.AbsoluteSize.Y / SEGMENT_HEIGHT, if tab.Pill.Visible then duration else 0)
+            tab.Pill.Visible = true
+        end
+    end
+
+    local function syncLater(duration: number)
+        -- layouts settle one frame after a change
+        task.defer(function()
+            task.wait()
+            syncIndicators(duration)
+        end)
+    end
+    tabList:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+        syncIndicators(0)
+    end)
 
     -- layout
     local function applyColumns(category: any)
@@ -2700,18 +2939,17 @@ function Library:CreateWindow(config: WindowConfig?): any
             width = math.clamp(availableX - 40, 560, 860)
             height = math.clamp(availableY - 80, 380, 560)
         end
-        Tween(root, { Size = UDim2.fromOffset(width, height) }, 0.25)
+        Tween(root, { Size = UDim2.fromOffset(width, height) }, 0.35)
 
         local sidebarWidth = if compact then M.SidebarCompact else M.SidebarWide
         sidebar.Size = UDim2.new(0, sidebarWidth, 1, 0)
-        pane.Position = UDim2.fromOffset(sidebarWidth, 1)
-        pane.Size = UDim2.new(1, -sidebarWidth - 1, 1, -2)
+        pane.Position = UDim2.fromOffset(sidebarWidth, 0)
+        pane.Size = UDim2.new(1, -sidebarWidth, 1, 0)
 
         brandTitle.Visible = not compact
         brandSubtitle.Visible = not compact
         hint.Visible = not compact and not Library.IsMobile
         brand.Position = UDim2.fromOffset(if compact then 8 else 10, 42)
-        -- traffic lights are wider than the compact sidebar, so the toolbar title yields to them
         pageTitle.Position = UDim2.fromOffset(if compact then 20 else 18, 0)
         searchField.Size = UDim2.fromOffset(if compact then 130 else 190, 28)
         toolbarHandle.Size = UDim2.new(1, if compact then -150 else -210, 0, M.Toolbar)
@@ -2722,24 +2960,27 @@ function Library:CreateWindow(config: WindowConfig?): any
         for _, category in window.Categories do
             applyColumns(category)
         end
+        syncLater(0)
     end
 
     function window:ApplyLayout()
         applyLayout()
     end
 
-    -- dock pill shown while minimized
+    -- dock icon shown while minimized; draggable, tap to restore
     local dock = New("TextButton", {
         Parent = gui,
-        AnchorPoint = Vector2.new(0.5, 1),
-        Position = UDim2.new(0.5, 0, 1, -16),
-        Size = UDim2.fromOffset(52, 52),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(1, -50, 0.5, 0),
+        Size = UDim2.fromOffset(54, 54),
         Text = "",
         Visible = false,
+        ZIndex = 50,
     })
     paint(dock, { BackgroundColor3 = token("Accent") })
-    Corner(dock, 13)
-    Stroke(dock, WHITE, 1, 0.75)
+    Corner(dock, 14)
+    Rim(dock)
+    local dockScale = New("UIScale", { Parent = dock, Scale = 0 })
     local dockLetter = Text({
         Parent = dock,
         Size = UDim2.fromScale(1, 1),
@@ -2747,6 +2988,7 @@ function Library:CreateWindow(config: WindowConfig?): any
         Font = FONT_BOLD,
         TextSize = 24,
         TextXAlignment = Enum.TextXAlignment.Center,
+        ZIndex = 51,
     }, constant(WHITE))
     local dockImage = New("ImageLabel", {
         Parent = dock,
@@ -2754,10 +2996,18 @@ function Library:CreateWindow(config: WindowConfig?): any
         BackgroundTransparency = 1,
         ScaleType = Enum.ScaleType.Crop,
         Visible = false,
+        ZIndex = 51,
     })
-    Corner(dockImage, 13)
+    Corner(dockImage, 14)
+    dock.MouseEnter:Connect(function()
+        Tween(dockScale, { Scale = 1.1 }, 0.2, Enum.EasingStyle.Back)
+    end)
+    dock.MouseLeave:Connect(function()
+        Tween(dockScale, { Scale = 1 }, 0.2)
+    end)
 
     local visibilityVersion = 0
+    local restorePosition: UDim2? = nil
 
     local function syncUiKeybind()
         if Library.KeybindsWindow then
@@ -2766,6 +3016,36 @@ function Library:CreateWindow(config: WindowConfig?): any
     end
     window.SyncUiKeybind = syncUiKeybind
 
+    local function dockCenter(): UDim2
+        local screen = gui.AbsoluteSize
+        local position = dock.Position
+        return UDim2.fromOffset(
+            position.X.Scale * screen.X + position.X.Offset,
+            position.Y.Scale * screen.Y + position.Y.Offset
+        )
+    end
+
+    local function fade(visible: boolean, duration: number)
+        Tween(surface, { GroupTransparency = if visible then 0 else 1 }, duration)
+        Tween(shadow, { ImageTransparency = if visible then 0.55 else 1 }, duration)
+        Tween(outlineStroke, { Transparency = if visible then 0.4 else 1 }, duration)
+        Tween(rimStroke, { Transparency = if visible then 0 else 1 }, duration)
+    end
+
+    local function hideAfter(object: GuiObject, delay: number, version: number)
+        task.delay(delay, function()
+            if version == visibilityVersion then
+                object.Visible = false
+            end
+        end)
+    end
+
+    local function dismissPopups()
+        closePopover()
+        hideTooltip()
+        results.Visible = false
+    end
+
     function window:SetVisible(visible: boolean)
         visibilityVersion += 1
         local mine = visibilityVersion
@@ -2773,28 +3053,55 @@ function Library:CreateWindow(config: WindowConfig?): any
         syncUiKeybind()
         if visible then
             applyLayout()
-            dock.Visible = false
             root.Visible = true
-            rootScale.Scale = window.BaseScale * 0.94
-            Tween(rootScale, { Scale = window.BaseScale }, 0.28, Enum.EasingStyle.Back)
+            local from = restorePosition
+            if dock.Visible and from then
+                -- reverse of minimize: grow back out of the dock icon
+                restorePosition = nil
+                Tween(dockScale, { Scale = 0 }, 0.2)
+                local dockVersion = mine
+                task.delay(0.2, function()
+                    if dockVersion == visibilityVersion then
+                        dock.Visible = false
+                    end
+                end)
+                root.Position = dockCenter()
+                rootScale.Scale = window.BaseScale * 0.1
+                Tween(root, { Position = from }, 0.45)
+                Tween(rootScale, { Scale = window.BaseScale }, 0.45)
+            else
+                dock.Visible = false
+                rootScale.Scale = window.BaseScale * 0.92
+                Tween(rootScale, { Scale = window.BaseScale }, 0.45, Enum.EasingStyle.Back)
+            end
+            fade(true, 0.28)
+            syncLater(0)
         else
-            closePopover()
-            hideTooltip()
-            results.Visible = false
-            Tween(rootScale, { Scale = window.BaseScale * 0.9 }, 0.12)
-            task.delay(0.12, function()
-                if mine == visibilityVersion then
-                    root.Visible = false
-                end
-            end)
+            dismissPopups()
+            Tween(rootScale, { Scale = window.BaseScale * 0.94 }, 0.2)
+            fade(false, 0.2)
+            hideAfter(root, 0.2, mine)
         end
     end
 
     function window:Minimize()
-        window:SetVisible(false)
-        if not Library.IsMobile then
-            dock.Visible = true
+        if Library.IsMobile then
+            window:SetVisible(false)
+            return
         end
+        visibilityVersion += 1
+        local mine = visibilityVersion
+        window.Visible = false
+        syncUiKeybind()
+        dismissPopups()
+        dock.Visible = true
+        dockScale.Scale = 0
+        Tween(dockScale, { Scale = 1 }, 0.45, Enum.EasingStyle.Back)
+        restorePosition = root.Position
+        Tween(root, { Position = dockCenter() }, 0.4)
+        Tween(rootScale, { Scale = window.BaseScale * 0.1 }, 0.4)
+        fade(false, 0.36)
+        hideAfter(root, 0.4, mine)
     end
 
     function window:Toggle()
@@ -2847,17 +3154,17 @@ function Library:CreateWindow(config: WindowConfig?): any
         end,
         function()
             window.Zoomed = not window.Zoomed
-            root.Position = UDim2.fromScale(0.5, 0.5)
+            Tween(root, { Position = UDim2.fromScale(0.5, 0.5) }, 0.35)
             applyLayout()
         end,
     })
 
-    dock.Activated:Connect(function()
+    makeDraggable(dock, dock, function()
         window:SetVisible(true)
     end)
 
     bind(UserInputService.InputBegan, function(input: InputObject, processed: boolean)
-        if not processed and not recordingKey and input.KeyCode == window.ToggleKey then
+        if not processed and not recordingKey and window.ToggleKey and input.KeyCode == window.ToggleKey then
             window:Toggle()
         end
     end)
@@ -2872,7 +3179,7 @@ function Library:CreateWindow(config: WindowConfig?): any
         })
         paint(toggleButton, { BackgroundColor3 = token("Accent") })
         Corner(toggleButton, 12)
-        Stroke(toggleButton, WHITE, 1, 0.7)
+        Rim(toggleButton)
         for index = -1, 1 do
             Bar(toggleButton, 22, 2.5, 0, index * 7, 0, constant(WHITE))
         end
@@ -2918,7 +3225,6 @@ function Library:CreateWindow(config: WindowConfig?): any
                 for _, category in tab.Categories do
                     if category.Name == entry.categoryName then
                         category:Select()
-                        -- one frame for the newly visible page to lay out
                         task.wait()
                         local page = category.Page
                         local offset = entry.elementFrame.AbsolutePosition.Y - page.AbsolutePosition.Y
@@ -2965,11 +3271,13 @@ function Library:CreateWindow(config: WindowConfig?): any
     searchBox.Focused:Connect(function()
         paint(searchRing, { Color = token("Accent") })
         Tween(searchRing, { Thickness = 3, Transparency = 0.4 }, 0.15)
+        Tween(searchField, { Size = UDim2.fromOffset(if window.Compact then 160 else 230, 28) }, 0.3)
         updateSearch()
     end)
     searchBox.FocusLost:Connect(function()
         paint(searchRing, { Color = token("BorderStrong") })
         Tween(searchRing, { Thickness = 1, Transparency = 0 }, 0.15)
+        Tween(searchField, { Size = UDim2.fromOffset(if window.Compact then 130 else 190, 28) }, 0.3)
         -- delayed so a click on a result lands before the list hides
         task.delay(0.25, function()
             if not searchBox:IsFocused() then
@@ -2990,6 +3298,8 @@ function Library:CreateWindow(config: WindowConfig?): any
             other:Sync()
         end
         pageTitle.Text = tab.Name
+        pageTitle.TextTransparency = 1
+        Tween(pageTitle, { TextTransparency = 0 }, 0.3)
         local category = tab.LastSelectedCategory or tab.Categories[1]
         if category then
             category:Select(true)
@@ -2998,6 +3308,7 @@ function Library:CreateWindow(config: WindowConfig?): any
                 other.Page.Visible = false
             end
         end
+        syncLater(0.32)
     end
 
     function window:CreateTopTab(name: string, icon: string?): any
@@ -3007,9 +3318,6 @@ function Library:CreateWindow(config: WindowConfig?): any
         local function selected(): boolean
             return window.CurrentTopTab == tab
         end
-        local function foreground(): Color3
-            return if selected() then WHITE else C.Text
-        end
 
         local button = New("TextButton", {
             Name = name,
@@ -3018,16 +3326,11 @@ function Library:CreateWindow(config: WindowConfig?): any
             Text = "",
             LayoutOrder = order,
         })
-        Corner(button, M.RadiusSm)
+        Corner(button, 10)
         paint(button, {
-            BackgroundColor3 = function()
-                return if selected() then C.Accent else C.ElementHover
-            end,
+            BackgroundColor3 = token("Text"),
             BackgroundTransparency = function()
-                if selected() then
-                    return 0
-                end
-                return if hovering then 0.4 else 1
+                return if hovering and not selected() then 0.94 else 1
             end,
         })
 
@@ -3039,6 +3342,7 @@ function Library:CreateWindow(config: WindowConfig?): any
             BackgroundColor3 = TILE_COLORS[(order - 1) % #TILE_COLORS + 1],
         })
         Corner(tile, 6)
+        local tileScale = New("UIScale", { Parent = tile })
         local iconName = if icon and icon ~= "" then icon else (TAB_ICONS :: any)[name:lower()] or "layout-grid"
         tab.Icon = createIcon(tile, iconName, 14, constant(WHITE), {
             AnchorPoint = Vector2.new(0.5, 0.5),
@@ -3052,8 +3356,9 @@ function Library:CreateWindow(config: WindowConfig?): any
             Text = name,
             TextSize = 15,
             Font = FONT_MEDIUM,
-        }, foreground)
+        })
 
+        -- segmented control: glass track, a sliding pill, then the transparent buttons on top
         local segments = New("ScrollingFrame", {
             Parent = segmentHost,
             Position = UDim2.fromOffset(14, 0),
@@ -3065,26 +3370,38 @@ function Library:CreateWindow(config: WindowConfig?): any
             AutomaticCanvasSize = Enum.AutomaticSize.X,
             Visible = false,
         })
-        local control = New("Frame", {
+        local track = New("Frame", {
             Parent = segments,
             Position = UDim2.fromOffset(1, 3),
-            Size = UDim2.fromOffset(0, 28),
+            Size = UDim2.fromOffset(0, SEGMENT_HEIGHT),
             AutomaticSize = Enum.AutomaticSize.X,
             Visible = false,
         })
-        paint(control, { BackgroundColor3 = token("Section") })
-        Corner(control, M.RadiusMd - 1)
-        Stroke(control, token("Border"))
+        paint(track, { BackgroundColor3 = token("Section"), BackgroundTransparency = glass(0.6) })
+        Round(track)
+        Rim(track, 0.5)
+        local pill = New("Frame", { Parent = track, Visible = false, ZIndex = 1 })
+        Round(pill)
+        paint(pill, { BackgroundColor3 = token("ElementActive") })
+        Rim(pill, 0.6)
+        local control = New("Frame", {
+            Parent = track,
+            Size = UDim2.fromOffset(0, SEGMENT_HEIGHT),
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundTransparency = 1,
+            ZIndex = 2,
+        })
         List(control, 2, Enum.FillDirection.Horizontal)
         Pad(control, 2, 2, 2, 2)
 
         tab.Button = button
         tab.Segments = segments
+        tab.Track = track
+        tab.Pill = pill
         tab.Control = control
 
         function tab:Sync()
             refresh(button, 0.12)
-            refresh(label)
         end
 
         function tab:ApplyLayout(compact: boolean)
@@ -3102,6 +3419,8 @@ function Library:CreateWindow(config: WindowConfig?): any
             tab:Sync()
         end)
         button.Activated:Connect(function()
+            tileScale.Scale = 0.8
+            Tween(tileScale, { Scale = 1 }, 0.4, Enum.EasingStyle.Back)
             window:SelectTopTab(tab)
         end)
 
@@ -3115,6 +3434,7 @@ function Library:CreateWindow(config: WindowConfig?): any
 
     function window:CreateCategory(tab: any, name: string, icon: string?): any
         local category: any = { Name = name, TopTab = tab, Sections = {}, IconId = icon }
+        local hovering = false
         local function selected(): boolean
             return tab.LastSelectedCategory == category
         end
@@ -3127,21 +3447,21 @@ function Library:CreateWindow(config: WindowConfig?): any
             Text = "",
             LayoutOrder = #tab.Categories + 1,
         })
-        Corner(button, M.RadiusSm)
+        Round(button)
         paint(button, {
-            BackgroundColor3 = token("ElementActive"),
+            BackgroundColor3 = token("Text"),
             BackgroundTransparency = function()
-                return if selected() then 0 else 1
+                return if hovering and not selected() then 0.93 else 1
             end,
         })
-        Pad(button, 12, 0, 12, 0)
+        Pad(button, 13, 0, 13, 0)
         local layout = List(button, 5, Enum.FillDirection.Horizontal)
         layout.VerticalAlignment = Enum.VerticalAlignment.Center
         local function foreground(): Color3
             return if selected() then C.Text else C.TextDim
         end
         if icon and icon ~= "" then
-            createIcon(button, icon, 13, token("TextDim"))
+            createIcon(button, icon, 13, foreground)
         end
         local label = Text({
             Parent = button,
@@ -3184,7 +3504,7 @@ function Library:CreateWindow(config: WindowConfig?): any
 
         function category:Sync()
             refresh(button, 0.15)
-            refresh(label)
+            refresh(label, 0.15)
         end
 
         function category:Select(force: boolean?)
@@ -3192,6 +3512,7 @@ function Library:CreateWindow(config: WindowConfig?): any
                 return
             end
             closePopover()
+            local previous = window.CurrentCategory
             window.CurrentCategory = category
             tab.LastSelectedCategory = category
             for _, other in tab.Categories do
@@ -3200,15 +3521,30 @@ function Library:CreateWindow(config: WindowConfig?): any
             for _, other in window.Categories do
                 other.Page.Visible = other == category
             end
+            if previous ~= category then
+                page.Position = UDim2.fromOffset(0, 18)
+                Tween(page, { Position = UDim2.new() }, 0.4)
+                pageHost.GroupTransparency = 1
+                Tween(pageHost, { GroupTransparency = 0 }, 0.28)
+            end
+            syncLater(0.3)
         end
 
+        button.MouseEnter:Connect(function()
+            hovering = true
+            category:Sync()
+        end)
+        button.MouseLeave:Connect(function()
+            hovering = false
+            category:Sync()
+        end)
         button.Activated:Connect(function()
             category:Select()
         end)
 
         table.insert(tab.Categories, category)
         table.insert(window.Categories, category)
-        tab.Control.Visible = true
+        tab.Track.Visible = true
         applyColumns(category)
         if window.CurrentTopTab == tab and #tab.Categories == 1 then
             category:Select(true)
@@ -3244,6 +3580,437 @@ function Library:CreateWindow(config: WindowConfig?): any
 end
 
 ------------------------------------------------------------------------------------------------------------
+-- Now Playing (Spotify)
+------------------------------------------------------------------------------------------------------------
+
+-- Roblox cannot see other apps, so spotify_bridge.ps1 mirrors Spotify's Windows media session into
+-- <workspace>/rubyazl. Without the bridge running the file goes stale and the widget never shows.
+local SPOTIFY_STATE = "rubyazl/spotify.json"
+local SPOTIFY_COMMAND = "rubyazl/spotify_cmd.txt"
+local SPOTIFY_GREEN = Color3.fromRGB(30, 215, 96)
+local STALE_AFTER = 6
+local POP_HOLD = 7
+local PAUSED_HIDE = 12
+local EXPANDED_SIZE = Vector2.new(360, 122)
+local COMPACT_SIZE = Vector2.new(250, 46)
+
+local function formatTime(milliseconds: number): string
+    local seconds = math.max(0, math.floor(milliseconds / 1000))
+    return string.format("%d:%02d", seconds // 60, seconds % 60)
+end
+
+local function readSpotifyState(): any
+    if not (env.isfile and env.readfile) then
+        return nil
+    end
+    local ok, data = pcall(function()
+        if not env.isfile(SPOTIFY_STATE) then
+            return nil
+        end
+        return HttpService:JSONDecode(env.readfile(SPOTIFY_STATE))
+    end)
+    if not ok or type(data) ~= "table" or type(data.title) ~= "string" or type(data.stamp) ~= "number" then
+        return nil
+    end
+    if os.time() - data.stamp > STALE_AFTER then
+        return nil
+    end
+    return data
+end
+
+local function sendSpotifyCommand(command: string)
+    if not env.writefile then
+        return
+    end
+    pcall(function()
+        ensureFolder()
+        env.writefile(SPOTIFY_COMMAND, command .. "|" .. HttpService:GenerateGUID(false))
+    end)
+end
+
+local function controlButton(parent: Instance, icon: string, fallback: string, x: number, size: number, onClick: () -> ()): any
+    local button = New("TextButton", {
+        Parent = parent,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, x, 0.5, 0),
+        Size = UDim2.fromOffset(size + 10, size + 10),
+        BackgroundTransparency = 1,
+        Text = "",
+    })
+    Round(button)
+    paint(button, { BackgroundColor3 = token("Text") })
+    local scale = New("UIScale", { Parent = button })
+    local glyph = createIcon(button, icon, size, token("Text"), {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+    }, fallback)
+    button.MouseEnter:Connect(function()
+        Tween(button, { BackgroundTransparency = 0.88 }, 0.15)
+    end)
+    button.MouseLeave:Connect(function()
+        Tween(button, { BackgroundTransparency = 1 }, 0.15)
+    end)
+    button.Activated:Connect(function()
+        scale.Scale = 0.8
+        Tween(scale, { Scale = 1 }, 0.35, Enum.EasingStyle.Back)
+        onClick()
+    end)
+    return glyph
+end
+
+function Library:CreateNowPlaying(): any
+    if Library.NowPlaying then
+        return Library.NowPlaying
+    end
+
+    local gui = createScreen("rubyazlNowPlaying", 1040)
+    local holder = New("Frame", {
+        Parent = gui,
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 50),
+        Size = UDim2.fromOffset(COMPACT_SIZE.X, COMPACT_SIZE.Y),
+        BackgroundTransparency = 1,
+        Visible = false,
+    })
+    local holderScale = New("UIScale", { Parent = holder, Scale = 0.6 })
+    local shadow = Shadow(holder, 20, 1)
+
+    local card = New("CanvasGroup", {
+        Parent = holder,
+        Size = UDim2.fromScale(1, 1),
+        GroupTransparency = 1,
+        Active = true,
+    })
+    paint(card, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.5) })
+    local cardCorner = Corner(card, 23)
+    attachAcrylic(card)
+
+    local edge = New("Frame", { Parent = holder, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 3 })
+    local edgeCorner = Corner(edge, 23)
+    local edgeRim = Rim(edge)
+    edgeRim.Transparency = 1
+
+    local coverFrame = New("Frame", { Parent = card, BackgroundColor3 = SPOTIFY_GREEN })
+    local coverCorner = Corner(coverFrame, 15)
+    local coverScale = New("UIScale", { Parent = coverFrame })
+    local coverGlyph = createIcon(coverFrame, "music", 16, constant(BLACK), {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+    }, "♪")
+    local coverImage = New("ImageLabel", {
+        Parent = coverFrame,
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        ScaleType = Enum.ScaleType.Crop,
+        Visible = false,
+    })
+    local coverImageCorner = Corner(coverImage, 15)
+
+    local titleLabel = Text({ Parent = card, Text = "", Font = FONT_BOLD })
+    local artistLabel = Text({ Parent = card, Text = "" }, token("TextDim"))
+
+    local bars = New("Frame", {
+        Parent = card,
+        AnchorPoint = Vector2.new(1, 0),
+        Size = UDim2.fromOffset(16, 14),
+        BackgroundTransparency = 1,
+    })
+    local barFrames: { Frame } = {}
+    for index = 1, 3 do
+        local bar = New("Frame", {
+            Parent = bars,
+            AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.new(0, (index - 1) * 6, 1, 0),
+            Size = UDim2.fromOffset(3, 4),
+            BackgroundColor3 = SPOTIFY_GREEN,
+        })
+        Round(bar)
+        table.insert(barFrames, bar)
+    end
+
+    -- controls, progress and times only exist in the expanded card
+    local details = New("CanvasGroup", {
+        Parent = card,
+        Position = UDim2.fromOffset(122, 58),
+        Size = UDim2.new(1, -136, 0, 56),
+        BackgroundTransparency = 1,
+        GroupTransparency = 1,
+        Visible = false,
+    })
+    local controls = New("Frame", { Parent = details, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 })
+    local progressTrack = New("Frame", { Parent = details, Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 0, 4) })
+    Round(progressTrack)
+    paint(progressTrack, { BackgroundColor3 = token("SliderBg") })
+    local progressFill = New("Frame", { Parent = progressTrack, Size = UDim2.fromScale(0, 1) })
+    Round(progressFill)
+    paint(progressFill, { BackgroundColor3 = token("Text") })
+    local elapsedLabel = Text({
+        Parent = details,
+        Position = UDim2.fromOffset(0, 43),
+        Size = UDim2.new(0.5, 0, 0, 13),
+        Text = "0:00",
+        TextSize = 11,
+        Font = FONT_MEDIUM,
+    }, token("TextMuted"))
+    local remainingLabel = Text({
+        Parent = details,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, 0, 0, 43),
+        Size = UDim2.new(0.5, 0, 0, 13),
+        Text = "-0:00",
+        TextSize = 11,
+        Font = FONT_MEDIUM,
+        TextXAlignment = Enum.TextXAlignment.Right,
+    }, token("TextMuted"))
+
+    local nowPlaying: any = { Enabled = true, Gui = gui, Frame = holder }
+    local expanded = false
+    local shown = false
+    local hovering = false
+    local showVersion = 0
+    local holdUntil = 0
+    local pausedSince = os.clock()
+    local playing = false
+    local lastId: string? = nil
+    local lastCover: string? = nil
+    local lastStatus: string? = nil
+    local positionBase, positionClock, durationMs = 0, os.clock(), 0
+
+    local playGlyph: any
+    controlButton(controls, "skip-back", "«", 14, 16, function()
+        sendSpotifyCommand("prev")
+    end)
+    playGlyph = controlButton(controls, "play", "▶", 52, 20, function()
+        sendSpotifyCommand("toggle")
+        -- optimistic: flip now, the bridge confirms on its next write
+        positionBase += if playing then (os.clock() - positionClock) * 1000 else 0
+        positionClock = os.clock()
+        playing = not playing
+        playGlyph:SetIcon(if playing then "pause" else "play")
+    end)
+    controlButton(controls, "skip-forward", "»", 90, 16, function()
+        sendSpotifyCommand("next")
+    end)
+
+    local function layout(duration: number)
+        local open = expanded
+        local size = if open then EXPANDED_SIZE else COMPACT_SIZE
+        local radius = if open then 22 else COMPACT_SIZE.Y / 2
+        local coverSize = if open then 98 else 30
+        local textX = if open then 122 else 46
+        local textWidth = if open then -158 else -82
+        Tween(holder, { Size = UDim2.fromOffset(size.X, size.Y) }, duration)
+        Tween(cardCorner, { CornerRadius = UDim.new(0, radius) }, duration)
+        Tween(edgeCorner, { CornerRadius = UDim.new(0, radius) }, duration)
+        Tween(coverFrame, {
+            Position = UDim2.fromOffset(if open then 12 else 8, if open then 12 else 8),
+            Size = UDim2.fromOffset(coverSize, coverSize),
+        }, duration)
+        Tween(coverCorner, { CornerRadius = UDim.new(0, if open then 14 else 15) }, duration)
+        Tween(coverImageCorner, { CornerRadius = UDim.new(0, if open then 14 else 15) }, duration)
+        Tween(titleLabel, {
+            Position = UDim2.fromOffset(textX, if open then 16 else 6),
+            Size = UDim2.new(1, textWidth, 0, 20),
+            TextSize = if open then 17 else 14,
+        }, duration)
+        Tween(artistLabel, {
+            Position = UDim2.fromOffset(textX, if open then 38 else 23),
+            Size = UDim2.new(1, textWidth, 0, 16),
+            TextSize = if open then 13 else 12,
+        }, duration)
+        Tween(bars, { Position = if open then UDim2.new(1, -16, 0, 20) else UDim2.new(1, -18, 0.5, -7) }, duration)
+        details.Visible = true
+        Tween(details, { GroupTransparency = if open then 0 else 1 }, duration * 0.7)
+        if not open then
+            task.delay(duration, function()
+                if not expanded then
+                    details.Visible = false
+                end
+            end)
+        end
+    end
+
+    local function show()
+        if shown then
+            return
+        end
+        shown = true
+        showVersion += 1
+        holder.Visible = true
+        holderScale.Scale = 0.6
+        Tween(holderScale, { Scale = 1 }, 0.55, Enum.EasingStyle.Back)
+        Tween(card, { GroupTransparency = 0 }, 0.25)
+        Tween(shadow, { ImageTransparency = 0.6 }, 0.3)
+        Tween(edgeRim, { Transparency = 0 }, 0.3)
+    end
+
+    local function hide()
+        if not shown then
+            return
+        end
+        shown = false
+        expanded = false
+        showVersion += 1
+        local mine = showVersion
+        Tween(holderScale, { Scale = 0.7 }, 0.25)
+        Tween(card, { GroupTransparency = 1 }, 0.22)
+        Tween(shadow, { ImageTransparency = 1 }, 0.22)
+        Tween(edgeRim, { Transparency = 1 }, 0.22)
+        task.delay(0.26, function()
+            if mine == showVersion then
+                holder.Visible = false
+                layout(0)
+            end
+        end)
+    end
+
+    local function expand(hold: number)
+        holdUntil = math.max(holdUntil, os.clock() + hold)
+        if not expanded then
+            expanded = true
+            layout(0.45)
+        end
+    end
+
+    local function pop()
+        show()
+        expand(POP_HOLD)
+        coverScale.Scale = 0.85
+        Tween(coverScale, { Scale = 1 }, 0.5, Enum.EasingStyle.Back)
+    end
+
+    local function setCover(path: any)
+        local getAsset = env.getcustomasset or env.getsynasset
+        local asset: string? = nil
+        if type(path) == "string" and getAsset and env.isfile then
+            local ok, result = pcall(function()
+                return if env.isfile(path) then getAsset(path) else nil
+            end)
+            if ok and type(result) == "string" and result ~= "" then
+                asset = result
+            end
+        end
+        coverImage.Image = asset or ""
+        coverImage.Visible = asset ~= nil
+        coverGlyph.Root.Visible = asset == nil
+    end
+
+    local function apply(data: any)
+        if not data then
+            hide()
+            lastId, lastStatus = nil, nil
+            return
+        end
+        local isPlaying = data.status == "Playing"
+        titleLabel.Text = data.title
+        artistLabel.Text = if type(data.artist) == "string" and data.artist ~= "" then data.artist else tostring(data.album or "")
+        if data.cover ~= lastCover then
+            lastCover = data.cover
+            setCover(data.cover)
+        end
+        positionBase = tonumber(data.positionMs) or 0
+        positionClock = os.clock()
+        durationMs = tonumber(data.durationMs) or 0
+        if isPlaying ~= playing then
+            playGlyph:SetIcon(if isPlaying then "pause" else "play")
+        end
+        playing = isPlaying
+        if not playing and lastStatus == "Playing" then
+            pausedSince = os.clock()
+        end
+        if data.id ~= lastId then
+            lastId = data.id
+            if playing then
+                pop()
+            end
+        elseif playing and lastStatus ~= "Playing" then
+            pop()
+        end
+        lastStatus = data.status
+    end
+
+    makeDraggable(card, holder, function()
+        if shown then
+            expand(4)
+        end
+    end)
+    card.MouseEnter:Connect(function()
+        hovering = true
+        if shown then
+            expand(1)
+        end
+    end)
+    card.MouseLeave:Connect(function()
+        hovering = false
+        holdUntil = math.max(holdUntil, os.clock() + 1.5)
+    end)
+
+    -- progress interpolates locally between bridge writes; text only changes once per second
+    bind(RunService.Heartbeat, function()
+        if not shown or durationMs <= 0 then
+            return
+        end
+        local position = positionBase + (if playing then (os.clock() - positionClock) * 1000 else 0)
+        position = math.clamp(position, 0, durationMs)
+        progressFill.Size = UDim2.fromScale(position / durationMs, 1)
+        local elapsed = formatTime(position)
+        if elapsedLabel.Text ~= elapsed then
+            elapsedLabel.Text = elapsed
+            remainingLabel.Text = "-" .. formatTime(durationMs - position)
+        end
+    end)
+
+    task.spawn(function()
+        while gui.Parent do
+            if shown and playing then
+                for _, bar in barFrames do
+                    Tween(bar, { Size = UDim2.fromOffset(3, math.random(4, 14)) }, 0.2, Enum.EasingStyle.Sine)
+                end
+            elseif shown then
+                for _, bar in barFrames do
+                    Tween(bar, { Size = UDim2.fromOffset(3, 3) }, 0.3)
+                end
+            end
+            task.wait(0.2)
+        end
+    end)
+
+    task.spawn(function()
+        while gui.Parent do
+            if nowPlaying.Enabled then
+                apply(readSpotifyState())
+                if expanded and not hovering and os.clock() > holdUntil then
+                    expanded = false
+                    layout(0.45)
+                end
+                if shown and not playing and not hovering and os.clock() - pausedSince > PAUSED_HIDE then
+                    hide()
+                end
+            end
+            task.wait(0.4)
+        end
+    end)
+
+    function nowPlaying:SetEnabled(enabled: boolean)
+        nowPlaying.Enabled = enabled
+        if not enabled then
+            hide()
+            lastId, lastStatus = nil, nil
+        end
+    end
+
+    function nowPlaying:Expand()
+        if shown then
+            expand(POP_HOLD)
+        end
+    end
+
+    layout(0)
+    Library.NowPlaying = nowPlaying
+    return nowPlaying
+end
+
+------------------------------------------------------------------------------------------------------------
 -- Keybinds panel
 ------------------------------------------------------------------------------------------------------------
 
@@ -3267,9 +4034,10 @@ function Library:CreateKeybinds(): any
         BackgroundTransparency = 0.05,
         Active = true,
     })
-    paint(frame, { BackgroundColor3 = token("TopBar") })
-    Corner(frame, M.Radius)
-    Stroke(frame, token("BorderStrong"))
+    paint(frame, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.6) })
+    Corner(frame, 16)
+    Rim(frame)
+    attachAcrylic(frame)
     List(frame, 2)
     Pad(frame, 10, 6, 10, 8)
     makeDraggable(frame, frame)
@@ -3367,7 +4135,7 @@ function Library:CreateKeybinds(): any
                 TextXAlignment = Enum.TextXAlignment.Center,
             }, token("TextDim"))
             paint(keyLabel, { BackgroundColor3 = token("Element") })
-            Corner(keyLabel, 5)
+            Round(keyLabel)
             item.Frame = row
             item.KeyLabel = keyLabel
             item.Sync = function()
@@ -3482,6 +4250,15 @@ function Library:SetAppearance(name: "Dark" | "Light")
     end
 end
 
+function Library:SetGlassTint(value: number)
+    Glass.Tint = math.clamp(tonumber(value) or 0.4, 0, 1)
+    repaint()
+end
+
+function Library:SetBlur(enabled: boolean)
+    Glass.Blur = enabled == true
+end
+
 function Library:SetIcon(icon: any, tint: any)
     for _, window in Library.Windows or {} do
         window:SetIcon(icon, tint)
@@ -3513,6 +4290,16 @@ function Library:Destroy()
     for _, connection in Library.Connections do
         connection:Disconnect()
     end
+    for _, part in acrylicPanes do
+        part:Destroy()
+    end
+    table.clear(acrylicPanes)
+    if acrylicDof then
+        acrylicDof:Destroy()
+        acrylicDof = nil
+    end
+    acrylicHooked = false
+    Library.NowPlaying = nil
     for _, gui in Library.Guis do
         gui:Destroy()
     end
