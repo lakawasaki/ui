@@ -409,22 +409,25 @@ local acrylicDof: DepthOfFieldEffect? = nil
 local acrylicHooked = false
 local NEAR_PLANE = 0.001
 
-local function isShown(object: GuiObject): boolean
+-- returns the owning ScreenGui when every ancestor is visible
+local function shownLayer(object: GuiObject): LayerCollector?
     local current: Instance? = object
     while current do
         if current:IsA("LayerCollector") then
-            return current.Enabled and current.Parent ~= nil
+            return if current.Enabled and current.Parent ~= nil then current else nil
         end
         if current:IsA("GuiObject") and not current.Visible then
-            return false
+            return nil
         end
         current = current.Parent
     end
-    return false
+    return nil
 end
 
+-- ScreenPointToRay, not ViewportPointToRay: measured in game, the viewport variant lands one topbar
+-- height above full-screen GUIs, which showed up as blur patches floating over each panel
 local function nearPoint(camera: Camera, x: number, y: number): Vector3
-    local ray = camera:ViewportPointToRay(x, y)
+    local ray = camera:ScreenPointToRay(x, y)
     return ray.Origin + ray.Direction * NEAR_PLANE
 end
 
@@ -434,13 +437,14 @@ local function updateAcrylic()
     local active = false
     for frame, part in acrylicPanes do
         local size = frame.AbsoluteSize
-        if Glass.Blur and Glass.Tint < 1 and camera and size.X > 4 and isShown(frame) then
+        local layer = if Glass.Blur and Glass.Tint < 1 and camera and size.X > 4 then shownLayer(frame) else nil
+        if layer and camera then
             active = true
             local position = frame.AbsolutePosition
-            local inset = 2
-            local topLeft = nearPoint(camera, position.X + inset, position.Y + inset)
-            local topRight = nearPoint(camera, position.X + size.X - inset, position.Y + inset)
-            local bottomRight = nearPoint(camera, position.X + size.X - inset, position.Y + size.Y - inset)
+            local edge = 2
+            local topLeft = nearPoint(camera, position.X + edge, position.Y + edge)
+            local topRight = nearPoint(camera, position.X + size.X - edge, position.Y + edge)
+            local bottomRight = nearPoint(camera, position.X + size.X - edge, position.Y + size.Y - edge)
             local axes = camera.CFrame
             part.CFrame = CFrame.fromMatrix((topLeft + bottomRight) / 2, axes.XVector, axes.YVector, axes.ZVector)
             local mesh = part:FindFirstChildOfClass("SpecialMesh")
