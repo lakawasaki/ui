@@ -1487,6 +1487,9 @@ function Library:CreateSection(category: any, name: string, column: string?, ico
     section.Frame = frame
     section.Container = box
     table.insert(category.Sections, section)
+    if category.Relayout then
+        category.Relayout()
+    end
     return section
 end
 
@@ -2914,9 +2917,21 @@ function Library:CreateWindow(config: WindowConfig?): any
 
     -- layout
     local function applyColumns(category: any)
+        local left, right = 0, 0
+        for _, section in category.Sections do
+            if section.Column == "left" then
+                left += 1
+            else
+                right += 1
+            end
+        end
+        -- a page using one column gets it full width on the left instead of a hole beside it
+        category.LeftColumn.Visible = left > 0 or right == 0
+        category.RightColumn.Visible = right > 0
         local compact = window.Compact
+        local single = compact or left == 0 or right == 0
         category.GridLayout.FillDirection = if compact then Enum.FillDirection.Vertical else Enum.FillDirection.Horizontal
-        local width = if compact then UDim2.new(1, 0, 0, 0) else UDim2.new(0.5, -7, 0, 0)
+        local width = if single then UDim2.new(1, 0, 0, 0) else UDim2.new(0.5, -7, 0, 0)
         category.LeftColumn.Size = width
         category.RightColumn.Size = width
     end
@@ -3505,6 +3520,9 @@ function Library:CreateWindow(config: WindowConfig?): any
         category.GridLayout = List(grid, 14, Enum.FillDirection.Horizontal)
         category.LeftColumn = createColumn(grid, 1)
         category.RightColumn = createColumn(grid, 2)
+        category.Relayout = function()
+            applyColumns(category)
+        end
 
         function category:Sync()
             refresh(button, 0.15)
@@ -3563,7 +3581,10 @@ function Library:CreateWindow(config: WindowConfig?): any
 
     bind(gui:GetPropertyChangedSignal("AbsoluteSize"), applyLayout)
     applyLayout()
-    window:SetVisible(true)
+    -- while a loading screen is up the window stays hidden; Loader:Finish reveals it
+    if not (Library.Loader and not Library.Loader.Done) then
+        window:SetVisible(true)
+    end
     -- watermark first: a cached icon resolves without yielding and must find it already built
     if not Library.IsMobile then
         window.Watermark = createWatermark(settings.WatermarkText or title)
@@ -4015,6 +4036,199 @@ function Library:CreateNowPlaying(): any
 end
 
 ------------------------------------------------------------------------------------------------------------
+-- Loading screen
+------------------------------------------------------------------------------------------------------------
+
+export type LoaderConfig = {
+    Title: string?,
+    Icon: (string | number)?,
+    Timeout: number?,
+}
+
+local LOADER_TEXT = Color3.fromRGB(225, 225, 230)
+
+-- Boot-style splash over a blurred game. Progress never moves backwards, and Timeout (default 30s)
+-- finishes it anyway so a stalled step cannot lock the menu out.
+function Library:CreateLoader(config: LoaderConfig?): any
+    if Library.Loader and not Library.Loader.Done then
+        return Library.Loader
+    end
+    local settings: LoaderConfig = config or {}
+    local title = settings.Title or "Ruby"
+
+    local gui = createScreen("rubyazlLoader", 1300)
+    local backdrop = New("Frame", {
+        Parent = gui,
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = BLACK,
+        BackgroundTransparency = 1,
+        Active = true,
+    })
+    attachAcrylic(backdrop)
+
+    local content = New("CanvasGroup", {
+        Parent = gui,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(320, 240),
+        BackgroundTransparency = 1,
+        GroupTransparency = 1,
+    })
+    local contentScale = New("UIScale", { Parent = content, Scale = 0.9 })
+
+    local icon = New("Frame", {
+        Parent = content,
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 8),
+        Size = UDim2.fromOffset(104, 104),
+    })
+    Corner(icon, 26)
+    paint(icon, { BackgroundColor3 = token("Accent") })
+    Rim(icon)
+    local iconScale = New("UIScale", { Parent = icon })
+    local iconLetter = Text({
+        Parent = icon,
+        Size = UDim2.fromScale(1, 1),
+        Text = title:sub(1, 1):upper(),
+        Font = FONT_BOLD,
+        TextSize = 46,
+        TextXAlignment = Enum.TextXAlignment.Center,
+    }, constant(WHITE))
+    local iconImage = New("ImageLabel", {
+        Parent = icon,
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        ScaleType = Enum.ScaleType.Crop,
+        Visible = false,
+    })
+    Corner(iconImage, 26)
+
+    Text({
+        Parent = content,
+        Position = UDim2.fromOffset(0, 126),
+        Size = UDim2.new(1, 0, 0, 32),
+        Text = title,
+        Font = FONT_BOLD,
+        TextSize = 28,
+        TextXAlignment = Enum.TextXAlignment.Center,
+    }, constant(WHITE))
+
+    local track = New("Frame", {
+        Parent = content,
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 176),
+        Size = UDim2.fromOffset(220, 5),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = 0.78,
+    })
+    Round(track)
+    local fill = New("Frame", { Parent = track, Size = UDim2.fromScale(0, 1), BackgroundColor3 = WHITE })
+    Round(fill)
+    local shimmer = New("UIGradient", {
+        Parent = fill,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0),
+            NumberSequenceKeypoint.new(0.5, 0.45),
+            NumberSequenceKeypoint.new(1, 0),
+        }),
+        Offset = Vector2.new(-1, 0),
+    })
+
+    local status = Text({
+        Parent = content,
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, -30, 0, 190),
+        Size = UDim2.fromOffset(160, 16),
+        Text = "Starting…",
+        TextSize = 12,
+        Font = FONT_MEDIUM,
+    }, constant(LOADER_TEXT))
+    local percent = Text({
+        Parent = content,
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(0.5, 110, 0, 190),
+        Size = UDim2.fromOffset(60, 16),
+        Text = "0%",
+        TextSize = 12,
+        Font = FONT_MEDIUM,
+        TextXAlignment = Enum.TextXAlignment.Right,
+    }, constant(LOADER_TEXT))
+
+    local loops = {
+        TweenService:Create(shimmer, TweenInfo.new(1.3, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1), {
+            Offset = Vector2.new(1, 0),
+        }),
+        TweenService:Create(iconScale, TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), {
+            Scale = 1.04,
+        }),
+    }
+    for _, loop in loops do
+        loop:Play()
+    end
+
+    task.spawn(function()
+        local data = settings.Icon and resolveIconData(settings.Icon)
+        if data and icon.Parent then
+            applyIconData(iconImage, data)
+            iconImage.Visible = true
+            iconLetter.Visible = false
+            icon.BackgroundTransparency = 1
+        end
+    end)
+
+    local loader: any = { Done = false, Progress = 0 }
+
+    function loader:SetProgress(alpha: number, text: string?)
+        if loader.Done then
+            return
+        end
+        loader.Progress = math.max(loader.Progress, math.clamp(tonumber(alpha) or 0, 0, 1))
+        Tween(fill, { Size = UDim2.fromScale(loader.Progress, 1) }, 0.5)
+        percent.Text = `{math.floor(loader.Progress * 100 + 0.5)}%`
+        if text then
+            status.Text = text
+        end
+    end
+
+    function loader:Finish()
+        if loader.Done then
+            return
+        end
+        loader:SetProgress(1, "Ready")
+        loader.Done = true
+        if Library.Loader == loader then
+            Library.Loader = nil
+        end
+        task.delay(0.55, function()
+            for _, loop in loops do
+                loop:Cancel()
+            end
+            Tween(iconScale, { Scale = 1.12 }, 0.4)
+            Tween(contentScale, { Scale = 1.06 }, 0.4)
+            Tween(content, { GroupTransparency = 1 }, 0.35)
+            Tween(backdrop, { BackgroundTransparency = 1 }, 0.45)
+            for _, window in Library.Windows or {} do
+                if not window.Visible then
+                    window:SetVisible(true)
+                end
+            end
+            task.delay(0.5, function()
+                gui:Destroy()
+            end)
+        end)
+    end
+
+    Library.Loader = loader
+    Tween(backdrop, { BackgroundTransparency = 0.4 }, 0.4)
+    Tween(content, { GroupTransparency = 0 }, 0.4)
+    Tween(contentScale, { Scale = 1 }, 0.6, Enum.EasingStyle.Back)
+    task.delay(settings.Timeout or 30, function()
+        loader:Finish()
+    end)
+    return loader
+end
+
+------------------------------------------------------------------------------------------------------------
 -- Keybinds panel
 ------------------------------------------------------------------------------------------------------------
 
@@ -4304,6 +4518,7 @@ function Library:Destroy()
     end
     acrylicHooked = false
     Library.NowPlaying = nil
+    Library.Loader = nil
     for _, gui in Library.Guis do
         gui:Destroy()
     end
