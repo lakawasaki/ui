@@ -462,9 +462,27 @@ local function updateAcrylic()
     end
 end
 
+-- Only for panels that are up while the menu is in use (window, popovers, loader). The DoF it needs also
+-- softens things right in front of the camera, so always-on HUD panels must not keep it running in play.
 local function attachAcrylic(frame: GuiObject)
     if not acrylicHooked then
         acrylicHooked = true
+        -- a reload, or an older copy that unloaded without cleaning up, can leave its effect behind;
+        -- stacked DoF effects blur the whole near field
+        local lighting = game:GetService("Lighting")
+        for _, effect in lighting:GetChildren() do
+            if effect.Name == "rubyazlAcrylic" then
+                effect:Destroy()
+            end
+        end
+        local camera = workspace.CurrentCamera
+        if camera then
+            for _, part in camera:GetChildren() do
+                if part.Name == "rubyazlGlass" then
+                    part:Destroy()
+                end
+            end
+        end
         acrylicDof = New("DepthOfFieldEffect", {
             Name = "rubyazlAcrylic",
             FarIntensity = 0,
@@ -1223,11 +1241,11 @@ function Library:CreateNotification(config: NotificationConfig)
         Position = UDim2.new(1, NOTIFICATION_WIDTH + 40, 0, 52),
         Size = UDim2.fromOffset(NOTIFICATION_WIDTH, height),
     })
-    paint(card, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.55) })
+    -- HUD panel: no game blur (see attachAcrylic), so a denser tint keeps it readable
+    paint(card, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.3) })
     Corner(card, 20)
     Rim(card)
     Shadow(card, 18, 0.65)
-    attachAcrylic(card)
     local cardScale = New("UIScale", { Parent = card, Scale = 0.85 })
     Tween(cardScale, { Scale = 1 }, 0.5, Enum.EasingStyle.Back)
 
@@ -2471,10 +2489,9 @@ local function createWatermark(title: string): any
         BackgroundTransparency = 0.05,
         Active = true,
     })
-    paint(bar, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.6) })
+    paint(bar, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.35) })
     Round(bar)
     Rim(bar)
-    attachAcrylic(bar)
     local layout = List(bar, 9, Enum.FillDirection.Horizontal)
     layout.VerticalAlignment = Enum.VerticalAlignment.Center
     Pad(bar, 6, 0, 12, 0)
@@ -3824,10 +3841,9 @@ function Library:CreateKeybinds(): any
         BackgroundTransparency = 0.05,
         Active = true,
     })
-    paint(frame, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.6) })
+    paint(frame, { BackgroundColor3 = token("TopBar"), BackgroundTransparency = glass(0.35) })
     Corner(frame, 16)
     Rim(frame)
-    attachAcrylic(frame)
     List(frame, 2)
     Pad(frame, 10, 6, 10, 8)
     makeDraggable(frame, frame)
