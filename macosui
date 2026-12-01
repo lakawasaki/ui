@@ -46,6 +46,7 @@ Library.KeybindsWindow = nil
 Library.NotificationGui = nil
 Library.Notifications = {}
 Library.KeybindToggles = {}
+Library.Keybinds = {}
 
 ------------------------------------------------------------------------------------------------------------
 -- Theme
@@ -2062,6 +2063,8 @@ local function buildKeybind(section: any, config: any): any
             Library.KeybindsWindow:UpdateKeybind(name, keyName(keybind.Key), keybind.Active)
         end
     end
+    keybind.SyncList = syncList
+    table.insert(Library.Keybinds, keybind)
 
     local function setActive(active: boolean)
         keybind.Active = active
@@ -3879,6 +3882,11 @@ function Library:CreateKeybinds(): any
     end)
 
     function panel:UpdateKeybind(name: string, key: string?, active: boolean?)
+        -- unbound keys are not worth a row; binding one again re-adds it
+        if key == nil or key == "" or key == "None" then
+            panel:RemoveKeybind(name)
+            return
+        end
         local item = panel.Items[name]
         if not item then
             count += 1
@@ -3958,6 +3966,10 @@ function Library:CreateKeybinds(): any
     local window = Library.Windows and Library.Windows[1]
     if window and window.SyncUiKeybind then
         window.SyncUiKeybind()
+    end
+    -- keybinds built before this panel existed had nowhere to report
+    for _, keybind in ipairs(Library.Keybinds) do
+        keybind.SyncList()
     end
     for _, toggle in ipairs(Library.KeybindToggles) do
         panel:UpdateKeybind(toggle.Name, keyName(toggle.KeybindKey), toggle.Value)
@@ -4104,6 +4116,7 @@ function Library:Destroy()
     Library.NotificationGui = nil
     Library.Notifications = {}
     Library.KeybindToggles = {}
+    Library.Keybinds = {}
     dragHooked = false
     recordingKey = false
 end
